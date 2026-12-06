@@ -253,6 +253,11 @@ DB_PATH=/data/linkedin.db
 PORT=8080
 POLL_SECONDS=30
 USER_TIMEZONE=America/New_York
+DAILY_HOUR_WEEKDAY=10
+DAILY_HOUR_WEEKEND=6
+SLOT2_ENABLED=0
+SLOT2_TIME=06:00
+SLOT2_CATEGORIES=network security
 ```
 
 `APP_API_KEY` and `SESSION_SECRET` are generated locally with `openssl rand -hex 32` and must each be at least 32 characters — the app refuses to start otherwise.
@@ -486,7 +491,29 @@ DAILY_HOUR_WEEKDAY=10     weekdays, America/New_York
 DAILY_HOUR_WEEKEND=7      weekends
 ```
 
-The story is queued immediately and published by the scheduler, so the post goes out at the configured hour. A `story_log` table records one row per day, which both prevents a second post on the same day and keeps a history of what was published from where.
+The story is queued immediately and published by the scheduler, so the post goes out at the configured hour. A `story_log` table records what was published, from where, and in which slot — unless running with a single slot, where `slot` stays `1` for every row.
+
+### Second daily slot
+
+Two posts a day is opt-in and defaults to off, which is the original one-post behaviour:
+
+```
+SLOT2_ENABLED=0             0 keeps one post per day
+SLOT2_TIME=06:00            second slot, same timezone as above
+SLOT2_CATEGORIES=network security
+```
+
+The second slot is deliberately narrower than the first. Doubling the full rotation would halve the refill window on every curated feed; `SLOT2_CATEGORIES` instead points at the high-volume sources that are always fresh, so the main seven-category cycle is untouched. Separate categories for the two slots are a configuration choice, not a code requirement — any category appearing in `feeds.txt` works.
+
+Slot state lives in `story_log.slot`: `1` for the main slot, `2` for the second. The unique index is `(day, slot)`, so both slots can post on the same day while a slot still cannot post twice — and the URL index still prevents any article being published twice at all.
+
+**Enabling a slot whose time has already passed publishes immediately.** The scheduler checks "is the slot due" on every poll, so setting `SLOT2_ENABLED=1` at 13:00 with `SLOT2_TIME=06:00` fires on the next loop rather than waiting for tomorrow. Enable it in the evening, or expect a post.
+
+### Upgrading a one-slot database
+
+`init_db()` migrates in place and is idempotent. It drops the old `idx_story_day` unique index, adds `story_log.slot` defaulting to `1`, and creates `idx_story_day_slot`. Existing rows keep their history under slot 1.
+
+Copy `linkedin.db` **and** `linkedin.db-wal` when inspecting a live database by hand. Recent writes land in the WAL first, so a copy of the `.db` alone can show the pre-migration schema and look like the upgrade failed.
 
 ### Topic rotation
 

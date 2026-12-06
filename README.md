@@ -5,6 +5,7 @@ A small, single-user LinkedIn text-post scheduler. It publishes directly through
 ## Features
 
 - Immediate and scheduled text posts
+- One post per day by default; optional second daily slot
 - LinkedIn OAuth 2.0
 - Hashtags inline on key terms; the brand tag only when the word appears
 - Original summaries with the source URL as attribution
