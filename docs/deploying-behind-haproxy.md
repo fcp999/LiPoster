@@ -20,10 +20,10 @@ This is the write-up: the architecture, the LinkedIn OAuth problems that consume
 Internet
    │
    ▼
-HAProxy  (192.168.0.204:443)          TLS termination, host-based routing
-   │  linkedin.fcp3.me → 192.168.0.209:8085
+HAProxy  (haproxy.lan:443)          TLS termination, host-based routing
+   │  linkedin.fcp3.me → dockerhost.lan:8085
    ▼
-Docker host (192.168.0.209)           Rocky Linux 8.10
+Docker host (dockerhost.lan)           Rocky Linux 8.10
    │
    ▼
 linkedin-publisher container          python:3.13-alpine, non-root, read-only rootfs
@@ -179,7 +179,7 @@ use_backend linkedin_backend   if { hdr(host) -i linkedin.fcp3.me }
 backend linkedin_backend
     option httpchk GET /healthz
     http-check expect status 200
-    server publisher 192.168.0.209:8085 check inter 10s
+    server publisher dockerhost.lan:8085 check inter 10s
 ```
 
 Validate before reloading — this catches syntax errors before they take down every other site behind the same frontend:
@@ -337,7 +337,7 @@ sudo docker ps --filter name=linkedin-publisher
 curl -s http://127.0.0.1:8085/healthz
 
 # 3. Proxy can reach it
-curl -s http://192.168.0.209:8085/healthz          # from the proxy host
+curl -s http://dockerhost.lan:8085/healthz          # from the proxy host
 
 # 4. Full path through the proxy
 curl -sk -o /dev/null -w "%{http_code}\n" https://linkedin.fcp3.me/healthz

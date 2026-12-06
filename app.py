@@ -55,9 +55,9 @@ SUMMARY_ENABLED = os.getenv("SUMMARY_ENABLED", "1").strip() not in ("", "0", "fa
 # Tried in order. A local model first because it is free and private; a cloud
 # fallback because a failed summary must not cost a day's post.
 SUMMARY_MODELS = [
-    (os.getenv("SUMMARY_URL_PRIMARY", "http://192.168.0.50:11434"),
+    (os.getenv("SUMMARY_URL_PRIMARY", "http://ollama.lan:11434"),
      os.getenv("SUMMARY_MODEL_PRIMARY", "qwen2.5:7b")),
-    (os.getenv("SUMMARY_URL_FALLBACK", "http://192.168.0.217:11434"),
+    (os.getenv("SUMMARY_URL_FALLBACK", "http://ollama-primary.lan:11434"),
      os.getenv("SUMMARY_MODEL_FALLBACK", "deepseek-v4.1-flash:cloud")),
 ]
 SUMMARY_TIMEOUT = int(os.getenv("SUMMARY_TIMEOUT", "180"))
@@ -113,7 +113,7 @@ POLL_SECONDS = int(os.getenv("POLL_SECONDS", "30"))
 USER_TIMEZONE = os.getenv("USER_TIMEZONE", "America/New_York")
 # Story search runs against a local SearXNG instance. It must answer the
 # JSON API, which is a non-default setting in SearXNG's settings.yml.
-SEARXNG_URL = os.getenv("SEARXNG_URL", "http://192.168.0.209:8082").rstrip("/")
+SEARXNG_URL = os.getenv("SEARXNG_URL", "http://searxng.lan:8082").rstrip("/")
 # Hour of the local day at which a story is fetched and queued.
 DAILY_HOUR_WEEKDAY = int(os.getenv("DAILY_HOUR_WEEKDAY", "10"))
 DAILY_HOUR_WEEKEND = int(os.getenv("DAILY_HOUR_WEEKEND", "7"))
@@ -300,7 +300,7 @@ STORY_MAX_AGE_DAYS = int(os.getenv("STORY_MAX_AGE_DAYS", "7"))
 # before the story is queued. Fails open so an unreachable model does not
 # silently dry up the feed.
 PROMO_GATE_ENABLED = os.getenv("PROMO_GATE_ENABLED", "1").strip() not in ("", "0", "false", "no")
-PROMO_GATE_URL = os.getenv("PROMO_GATE_URL", "http://192.168.0.50:11434").rstrip("/")
+PROMO_GATE_URL = os.getenv("PROMO_GATE_URL", "http://ollama.lan:11434").rstrip("/")
 PROMO_GATE_MODEL = os.getenv("PROMO_GATE_MODEL", "qwen2.5:7b")
 PROMO_GATE_TIMEOUT = int(os.getenv("PROMO_GATE_TIMEOUT", "60"))
 # Deterministic pre-filter: phrases a vendor uses about its own offering.
