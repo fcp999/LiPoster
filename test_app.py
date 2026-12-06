@@ -20,8 +20,10 @@ class PublisherTests(unittest.TestCase):
     def tearDown(self):
         self.temp.cleanup()
 
-    def test_default_hashtag_added_once(self):
-        self.assertEqual(app.normalized_text("Packet time"), "Packet time\n\n#NetScout")
+    def test_no_hashtag_appended_to_manual_post(self):
+        # Since 257fe1c a manual post is published exactly as written. The
+        # brand tag is inline-only and never appended wholesale.
+        self.assertEqual(app.normalized_text("Packet time"), "Packet time")
         self.assertEqual(app.normalized_text("Packet time #netscout"), "Packet time #netscout")
 
     def test_queue_post(self):
@@ -29,7 +31,7 @@ class PublisherTests(unittest.TestCase):
         with app.db() as conn:
             row = conn.execute("SELECT * FROM posts WHERE id=?", (post_id,)).fetchone()
         self.assertEqual(row["status"], "queued")
-        self.assertIn("#NetScout", row["text"])
+        self.assertEqual(row["text"], "TCP retransmissions")
 
     def test_session_signature(self):
         token = app.signed_session()
