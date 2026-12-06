@@ -117,6 +117,17 @@ SEARXNG_URL = os.getenv("SEARXNG_URL", "http://searxng.lan:8082").rstrip("/")
 # Hour of the local day at which a story is fetched and queued.
 DAILY_HOUR_WEEKDAY = int(os.getenv("DAILY_HOUR_WEEKDAY", "10"))
 DAILY_HOUR_WEEKEND = int(os.getenv("DAILY_HOUR_WEEKEND", "7"))
+# Optional second daily slot. Disabled by default, which is the historical
+# one-post-per-day behaviour. SLOT2_TIME is "HH:MM" in USER_TIMEZONE.
+# SLOT2_CATEGORIES narrows the second slot to high-volume, always-fresh feeds
+# so the main rotation keeps its full weekly cycle.
+SLOT2_ENABLED = os.getenv("SLOT2_ENABLED", "0").strip() not in ("", "0", "false", "no")
+SLOT2_TIME = os.getenv("SLOT2_TIME", "06:00").strip()
+SLOT2_CATEGORIES = [
+    c.strip().lower()
+    for c in os.getenv("SLOT2_CATEGORIES", "network security").split(",")
+    if c.strip()
+]
 
 # Hashtags used to live only in HASHTAGS_BY_CATEGORY (below) and were
 # appended as a tagline at the end of the post. Posts now carry their tags
@@ -344,6 +355,7 @@ CREATE TABLE IF NOT EXISTS story_log (
   post_id INTEGER,
   topic TEXT NOT NULL,
   day TEXT NOT NULL,
+  slot INTEGER NOT NULL DEFAULT 1,
   title TEXT,
   url TEXT NOT NULL,
   domain TEXT,
@@ -351,7 +363,6 @@ CREATE TABLE IF NOT EXISTS story_log (
   created_at INTEGER NOT NULL
 );
 CREATE UNIQUE INDEX IF NOT EXISTS idx_story_url ON story_log(url);
-CREATE UNIQUE INDEX IF NOT EXISTS idx_story_day ON story_log(day);
 CREATE TABLE IF NOT EXISTS generator_state (
   singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
   topic_cursor INTEGER NOT NULL DEFAULT 0,
@@ -378,7 +389,25 @@ def db() -> sqlite3.Connection:
 
 def init_db() -> None:
     with db() as conn:
+        # Migrate databases created before the second slot existed: the old
+        # per-day unique index must go, and story_log needs a slot column.
+        legacy = conn.execute(
+            "SELECT 1 FROM sqlite_master WHERE type='index' AND name='idx_story_day'"
+        ).fetchone()
+        if legacy:
+            conn.execute("DROP INDEX idx_story_day")
+            print("migrated: dropped idx_story_day for two-slot day", flush=True)
+        cols = {r[1] for r in conn.execute("PRAGMA table_info(story_log)")}
+        if cols and "slot" not in cols:
+            conn.execute(
+                "ALTER TABLE story_log ADD COLUMN slot INTEGER NOT NULL DEFAULT 1"
+            )
+            print("migrated: added story_log.slot", flush=True)
         conn.executescript(SCHEMA)
+        conn.execute(
+            "CREATE UNIQUE INDEX IF NOT EXISTS idx_story_day_slot "
+            "ON story_log(day, slot)"
+        )
 
 
 def linkedin_request(method: str, url: str, token: str | None = None,
@@ -460,6 +489,33 @@ def due_hour(moment: datetime | None = None) -> int:
     """Weekends publish at 07:00, weekdays at 10:00, in the user's timezone."""
     moment = moment or local_now()
     return DAILY_HOUR_WEEKEND if moment.weekday() >= 5 else DAILY_HOUR_WEEKDAY
+
+
+def slot2_due(moment: datetime | None = None) -> datetime | None:
+    """Return today's second-slot publish time, or None when disabled/invalid."""
+    if not SLOT2_ENABLED:
+        return None
+    try:
+        hour_s, _, minute_s = SLOT2_TIME.partition(":")
+        hour, minute = int(hour_s), int(minute_s or 0)
+    except (TypeError, ValueError):
+        return None
+    if not (0 <= hour <= 23 and 0 <= minute <= 59):
+        return None
+    return (moment or local_now()).replace(
+        hour=hour, minute=minute, second=0, microsecond=0
+    )
+
+
+def slot2_has_post(day: str) -> bool:
+    """True when the second slot already queued a story for this day."""
+    if not SLOT2_ENABLED:
+        return True
+    with db() as conn:
+        row = conn.execute(
+            "SELECT 1 FROM story_log WHERE day=? AND slot=2", (day,)
+        ).fetchone()
+    return row is not None
 
 
 # Feeds emit several stacked layers of entity encoding. The worst observed
@@ -1402,26 +1458,42 @@ def is_promotional(title: str, body: str) -> bool:
     return verdict.startswith("ANNOUNCEMENT")
 
 
-def generate_daily_post() -> None:
-    """Queue one story for today, at most once per day, in topic rotation."""
+def generate_daily_post(moment: datetime | None = None, second_slot: bool = False) -> None:
+    """Queue one story in the current slot's topic rotation.
+
+    Two slots can run per day. The main slot keeps the historical
+    behaviour (one post, at most once per day, full category rotation).
+    The optional second slot runs later the same day, rotates only
+    within SLOT2_CATEGORIES, and is skipped once that slot has posted.
+    """
     if not GENERATOR_ENABLED:
         return
     if not TOPICS:
         return
-    moment = local_now()
+    moment = moment or local_now()
     day = day_key(moment)
-    with db() as conn:
-        already = conn.execute("SELECT 1 FROM story_log WHERE day=?", (day,)).fetchone()
-    if already:
-        return
-    if moment.hour < due_hour(moment):
-        return
+    if second_slot:
+        if slot2_has_post(day):
+            return
+        if len(FEED_SOURCES) and not any(c in SLOT2_CATEGORIES for c, _ in FEED_SOURCES):
+            return
+    else:
+        with db() as conn:
+            already = conn.execute(
+                "SELECT 1 FROM story_log WHERE day=? AND slot=1", (day,)
+            ).fetchone()
+        if already:
+            return
+        if moment.hour < due_hour(moment):
+            return
     categories = []
     for cat, _url in FEED_SOURCES:
+        if second_slot and cat.lower() not in SLOT2_CATEGORIES:
+            continue
         if cat not in categories:
             categories.append(cat)
     if not categories:
-        categories = [t.lower() for t in TOPICS]
+        categories = [t.lower() for t in (SLOT2_CATEGORIES or TOPICS)]
 
     cursor = topic_cursor() % max(1, len(categories))
     attempts = len(categories)
@@ -1478,13 +1550,16 @@ def generate_daily_post() -> None:
         else:
             # Every candidate in this category failed; move to the next category.
             continue
-        scheduled = moment.replace(hour=due_hour(moment), minute=0, second=0, microsecond=0)
+        if second_slot:
+            scheduled = slot2_due(moment) or moment
+        else:
+            scheduled = moment.replace(hour=due_hour(moment), minute=0, second=0, microsecond=0)
         post_id = queue_post(text, int(scheduled.timestamp()))
         with db() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO story_log(post_id,topic,day,title,url,domain,query,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (post_id, category, day, title, url, domain, story.get("_source", ""), now()),
+                "INSERT OR IGNORE INTO story_log(post_id,topic,day,slot,title,url,domain,query,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (post_id, category, day, 2 if second_slot else 1, title, url, domain, story.get("_source", ""), now()),
             )
         set_generator_state((index + 1) % len(categories), day, "queued", None)
         print(f"daily post queued: {category} -> {url}", flush=True)
@@ -1523,9 +1598,9 @@ def generate_daily_post() -> None:
         post_id = queue_post(text, int(scheduled.timestamp()))
         with db() as conn:
             conn.execute(
-                "INSERT OR IGNORE INTO story_log(post_id,topic,day,title,url,domain,query,created_at) "
-                "VALUES(?,?,?,?,?,?,?,?)",
-                (post_id, topic, day, title, url, domain, topic, now()),
+                "INSERT OR IGNORE INTO story_log(post_id,topic,day,slot,title,url,domain,query,created_at) "
+                "VALUES(?,?,?,?,?,?,?,?,?)",
+                (post_id, topic, day, 2 if second_slot else 1, title, url, domain, topic, now()),
             )
         set_generator_state((index + 1) % len(TOPICS), day, "queued", None)
         print(f"daily post queued: {topic} -> {url}", flush=True)
@@ -1613,6 +1688,12 @@ def scheduler() -> None:
             generate_daily_post()
         except Exception as exc:
             print(f"daily generator error: {exc}", flush=True)
+        try:
+            due2 = slot2_due()
+            if due2 is not None and local_now() >= due2:
+                generate_daily_post(second_slot=True)
+        except Exception as exc:
+            print(f"second-slot generator error: {exc}", flush=True)
         try:
             process_due_posts()
         except Exception as exc:
